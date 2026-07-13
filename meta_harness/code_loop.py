@@ -143,7 +143,11 @@ class CodebaseLoop:
                     parent=parent,
                     check=check,
                 )
-                commit = self.repo.commit_all(workspace, proposal.summary)
+                commit = self.repo.commit_all(
+                    workspace,
+                    proposal.summary,
+                    exclude=getattr(self.objective, "injected_paths", frozenset()),
+                )
 
                 if commit is None:
                     # The proposer submitted without changing anything.

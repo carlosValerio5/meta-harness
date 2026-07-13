@@ -38,15 +38,33 @@ class CommandObjective:
         command: str | list[str],
         description: str,
         timeout: float = 600.0,
+        inject: dict[str, str] | None = None,
     ):
+        """``inject`` maps relative paths to file contents written into the
+        workspace right before every evaluation. Use it for evaluation
+        scripts that are not part of the project: they are (re)written on
+        each run and excluded from harness commits, so the proposer can
+        neither edit nor game them."""
         self.command = command
         self.description = description
         self.timeout = timeout
+        self.inject = dict(inject or {})
+
+    @property
+    def injected_paths(self) -> frozenset[str]:
+        return frozenset(self.inject)
 
     def describe(self) -> str:
         return self.description
 
+    def _write_inject(self, workspace: Path) -> None:
+        for rel, content in self.inject.items():
+            path = Path(workspace) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
     def evaluate(self, workspace: Path) -> Evaluation:
+        self._write_inject(workspace)
         try:
             proc = subprocess.run(
                 self.command,

@@ -61,14 +61,37 @@ class GitRepo:
     def delete_branch(self, branch: str) -> None:
         self._git("branch", "-D", branch)
 
-    def commit_all(self, worktree: Path | str, message: str) -> str | None:
-        """Stage and commit everything in ``worktree``.
+    def commit_all(
+        self,
+        worktree: Path | str,
+        message: str,
+        exclude: frozenset[str] | set[str] = frozenset(),
+    ) -> str | None:
+        """Stage and commit everything in ``worktree`` except ``exclude``.
 
-        Returns the new commit SHA, or None if the worktree has no changes.
+        ``exclude`` holds relative paths (typically the objective's injected
+        evaluation files) that must never become part of a harness commit.
+        Returns the new commit SHA, or None if nothing (non-excluded) changed.
         """
         worktree = Path(worktree).resolve()
-        self._git("add", "-A", cwd=worktree)
-        if not self._git("status", "--porcelain", cwd=worktree).strip():
+        add_args = ["add", "-A", "--", "."]
+        for rel in sorted(exclude):
+            add_args.append(f":(exclude){rel}")
+        self._git(*add_args, cwd=worktree)
+
+        changed = [
+            line
+            for line in self._git("status", "--porcelain", cwd=worktree).splitlines()
+            if line.strip() and self._porcelain_path(line) not in exclude
+        ]
+        if not changed:
             return None
         self._git("commit", "-m", message, cwd=worktree)
         return self._git("rev-parse", "HEAD", cwd=worktree).strip()
+
+    @staticmethod
+    def _porcelain_path(line: str) -> str:
+        path = line[3:]
+        if " -> " in path:  # rename entries: "R  old -> new"
+            path = path.split(" -> ", 1)[1]
+        return path.strip().strip('"')

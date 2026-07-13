@@ -13,8 +13,42 @@ by the Pareto front of everything tried so far.
 pip install -e ".[dev]"
 export ANTHROPIC_API_KEY=...   # or `ant auth login`
 
-python examples/improve_codebase.py /path/to/repo "pytest -q" --iterations 5
+# Zero-config: the orchestrator agent scans the repo and infers the objective
+python examples/improve_codebase.py /path/to/repo --iterations 5
+
+# Or state the objective yourself
+python examples/improve_codebase.py /path/to/repo --command "pytest -q"
 ```
+
+## Objective inference (the orchestrator agent)
+
+You don't have to define the objective by hand. `OrchestratorAgent` scans the
+codebase read-only (list/read/grep tools), works out what the project *does*,
+and submits a measurable objective — for an OCR pipeline that's extraction
+accuracy against the sample documents; for a parser, round-trip fidelity on
+fixtures; for a library, its test suite plus performance on hot paths.
+
+It prefers measurement assets already in the repo (test suites, benchmarks,
+golden files). When the repo has ground truth but no scorer, it writes its own
+evaluation script. That script is **injected** into each worktree at
+evaluation time and excluded from harness commits — the proposer agent can
+read it but can never commit an edit to it, and the loop rewrites it before
+every evaluation, so the scorer can't be gamed.
+
+```python
+from meta_harness import OrchestratorAgent
+
+inferred = OrchestratorAgent().infer_objective("path/to/repo")
+print(inferred.description)   # "Maximize OCR extraction accuracy on the sample set..."
+print(inferred.command)       # e.g. "python eval_meta_harness.py"
+objective = inferred.to_objective()          # -> CommandObjective
+inferred.save("run_dir/objective.json")      # reused on resume
+```
+
+The example wires this in automatically: omit `--command` and the orchestrator
+runs first, saving the result to `<run_dir>/objective.json`.
+
+## The iteration loop
 
 Each iteration:
 
@@ -57,6 +91,10 @@ git merge <best-harness-branch>    # or cherry-pick / diff it first
 
 ### Components
 
+- **OrchestratorAgent** (`orchestrator.py`) — scans the codebase and infers
+  the objective (description + evaluation command + optional injected eval
+  script) via a strict-schema `submit_objective` tool. `InferredObjective`
+  persists to / loads from JSON.
 - **Harness** (`harness.py`) — one version, with identity and lineage
   (`id`, `iteration`, `parent_id`). In codebase mode the spec is
   `{"commit": <sha>, "summary": ..., "branch": ...}`.
@@ -153,4 +191,7 @@ scripted fake client and a temporary git repo — no network or API key needed.
 - Beware objective gaming: the proposer optimizes exactly what you measure.
   If the evaluation is `pytest -q`, deleting the tests is a valid move unless
   your command guards against it (e.g. run tests from a copy outside the
-  worktree, or include test-count in the score).
+  worktree, or include test-count in the score). Orchestrator-inferred
+  objectives mitigate this by keeping the scorer in an injected file that is
+  rewritten before every evaluation and excluded from harness commits; you get
+  the same protection by passing `inject={...}` to `CommandObjective`.
