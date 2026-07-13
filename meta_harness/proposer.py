@@ -1,4 +1,8 @@
-"""ProposerAgent: the LLM-backed agent that proposes the next harness.
+"""ProposerAgent: the LLM-backed agent that proposes the next harness spec.
+
+This is the *generic* proposer for spec-dict harnesses. When meta-harness is
+plugged into a codebase (the harness is the project itself), use
+``meta_harness.code_proposer.CodeProposerAgent`` instead.
 
 The proposer sees the objective description, the archive summary (including
 the current Pareto front), the trace memory of prior rationales, and the full
@@ -15,6 +19,7 @@ from typing import Any
 
 import anthropic
 
+from meta_harness._agent import run_tool_loop, safe_execute
 from meta_harness.archive import HarnessArchive
 from meta_harness.context_store import ContextStore
 from meta_harness.harness import Harness
@@ -46,7 +51,7 @@ can learn from: what you changed, why, and what you predict it will improve.
 """
 
 
-def _context_tools() -> list[dict[str, Any]]:
+def context_tools() -> list[dict[str, Any]]:
     return [
         {
             "name": "list_context",
@@ -144,28 +149,19 @@ class ProposerAgent:
         self.max_tokens = max_tokens
         self.max_turns = max_turns
 
-    # -- tool execution -----------------------------------------------------
-
-    def _run_tool(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
-        """Execute one context tool; returns (result_text, is_error)."""
-        try:
-            if name == "list_context":
-                result: Any = self.context_store.list_files(tool_input.get("prefix", ""))
-            elif name == "read_context":
-                result = self.context_store.read(
-                    tool_input["path"], offset=tool_input.get("offset", 0)
-                )
-            elif name == "grep_context":
-                result = self.context_store.grep(
-                    tool_input["pattern"], prefix=tool_input.get("prefix", "")
-                )
-            else:
-                return f"unknown tool: {name}", True
-        except Exception as exc:  # surfaced to the model so it can adapt
-            return f"{type(exc).__name__}: {exc}", True
-        return result if isinstance(result, str) else json.dumps(result), False
-
-    # -- prompt assembly ----------------------------------------------------
+    def _execute_tool(self, name: str, tool_input: dict[str, Any]) -> tuple[str, bool]:
+        store = self.context_store
+        if name == "list_context":
+            return safe_execute(lambda: store.list_files(tool_input.get("prefix", "")))
+        if name == "read_context":
+            return safe_execute(
+                lambda: store.read(tool_input["path"], offset=tool_input.get("offset", 0))
+            )
+        if name == "grep_context":
+            return safe_execute(
+                lambda: store.grep(tool_input["pattern"], prefix=tool_input.get("prefix", ""))
+            )
+        return f"unknown tool: {name}", True
 
     @staticmethod
     def _task_prompt(
@@ -189,8 +185,6 @@ class ProposerAgent:
             "Explore the context store as needed, then call submit_harness."
         )
 
-    # -- main loop ----------------------------------------------------------
-
     def propose(
         self,
         objective_description: str,
@@ -198,76 +192,23 @@ class ProposerAgent:
         memory: TraceMemory,
         parent: Harness | None,
     ) -> Proposal:
-        tools = _context_tools() + [SUBMIT_TOOL]
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "user",
-                "content": self._task_prompt(
-                    objective_description,
-                    archive.summary(limit=30),
-                    memory.summary(last_n=20),
-                    parent,
-                ),
-            }
-        ]
-
-        for _ in range(self.max_turns):
-            response = self.client.messages.create(
-                model=self.model,
-                max_tokens=self.max_tokens,
-                thinking={"type": "adaptive"},
-                output_config={"effort": "high"},
-                system=[
-                    {
-                        "type": "text",
-                        "text": SYSTEM_PROMPT,
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                ],
-                tools=tools,
-                messages=messages,
-            )
-
-            if response.stop_reason == "refusal":
-                raise RuntimeError("proposer request was refused by the model")
-
-            if response.stop_reason == "pause_turn":
-                messages.append({"role": "assistant", "content": response.content})
-                continue
-
-            tool_uses = [b for b in response.content if b.type == "tool_use"]
-            submit = next((b for b in tool_uses if b.name == "submit_harness"), None)
-            if submit is not None:
-                spec = json.loads(submit.input["spec_json"])
-                if not isinstance(spec, dict):
-                    raise ValueError("submit_harness spec_json must encode a JSON object")
-                return Proposal(spec=spec, rationale=submit.input["rationale"])
-
-            if response.stop_reason != "tool_use":
-                # The model stopped without submitting; nudge it once per turn.
-                messages.append({"role": "assistant", "content": response.content})
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "You have not called submit_harness yet. Finish by calling it exactly once.",
-                    }
-                )
-                continue
-
-            messages.append({"role": "assistant", "content": response.content})
-            results = []
-            for block in tool_uses:
-                text, is_error = self._run_tool(block.name, block.input)
-                result: dict[str, Any] = {
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": text,
-                }
-                if is_error:
-                    result["is_error"] = True
-                results.append(result)
-            messages.append({"role": "user", "content": results})
-
-        raise RuntimeError(
-            f"proposer did not submit a harness within {self.max_turns} turns"
+        submit_input = run_tool_loop(
+            client=self.client,
+            model=self.model,
+            max_tokens=self.max_tokens,
+            max_turns=self.max_turns,
+            system_prompt=SYSTEM_PROMPT,
+            tools=context_tools() + [SUBMIT_TOOL],
+            initial_message=self._task_prompt(
+                objective_description,
+                archive.summary(limit=30),
+                memory.summary(last_n=20),
+                parent,
+            ),
+            execute_tool=self._execute_tool,
+            submit_tool_name="submit_harness",
         )
+        spec = json.loads(submit_input["spec_json"])
+        if not isinstance(spec, dict):
+            raise ValueError("submit_harness spec_json must encode a JSON object")
+        return Proposal(spec=spec, rationale=submit_input["rationale"])

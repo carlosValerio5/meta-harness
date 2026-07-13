@@ -24,6 +24,10 @@ from meta_harness.memory import TraceMemory, TraceRecord
 from meta_harness.context_store import ContextStore
 from meta_harness.proposer import ProposerAgent, Proposal
 from meta_harness.loop import MetaHarnessLoop, LoopResult
+from meta_harness.codebase import GitRepo, GitError
+from meta_harness.code_objective import CommandObjective, WorkspaceObjective
+from meta_harness.code_proposer import CodeProposerAgent, CodeProposal
+from meta_harness.code_loop import CodebaseLoop
 
 __all__ = [
     "Harness",
@@ -39,4 +43,11 @@ __all__ = [
     "Proposal",
     "MetaHarnessLoop",
     "LoopResult",
+    "GitRepo",
+    "GitError",
+    "CommandObjective",
+    "WorkspaceObjective",
+    "CodeProposerAgent",
+    "CodeProposal",
+    "CodebaseLoop",
 ]
