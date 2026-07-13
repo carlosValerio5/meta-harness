@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meta-harness"
+version = "0.1.0"
+description = "A self-improving agent that iterates on its own scaffolding (harness) guided by an objective and a Pareto front of prior harnesses."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = [
+    "anthropic>=0.60",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+]
+
+[project.scripts]
+meta-harness = "meta_harness.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["meta_harness*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
