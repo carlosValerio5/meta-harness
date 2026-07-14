@@ -247,7 +247,7 @@ class CodeProposerAgent:
                 return safe_execute(check)
             return f"unknown tool: {name}", True
 
-        submit_input = run_tool_loop(
+        _, submit_input = run_tool_loop(
             client=self.client,
             model=self.model,
             max_tokens=self.max_tokens,
@@ -261,7 +261,7 @@ class CodeProposerAgent:
                 parent,
             ),
             execute_tool=execute_tool,
-            submit_tool_name="submit_changes",
+            submit_tools="submit_changes",
         )
         return CodeProposal(
             summary=submit_input["summary"], rationale=submit_input["rationale"]

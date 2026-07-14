@@ -88,11 +88,13 @@ class CommandObjective:
 
         parsed = self._parse_score_line(proc.stdout)
         if parsed is not None:
+            detail["score_source"] = "json"
             return Evaluation(
                 score=float(parsed["score"]),
                 metrics={k: float(v) for k, v in parsed.get("metrics", {}).items()},
                 detail=detail,
             )
+        detail["score_source"] = "exit_code"
         return Evaluation(score=1.0 if proc.returncode == 0 else 0.0, detail=detail)
 
     @staticmethod

@@ -192,7 +192,7 @@ class ProposerAgent:
         memory: TraceMemory,
         parent: Harness | None,
     ) -> Proposal:
-        submit_input = run_tool_loop(
+        _, submit_input = run_tool_loop(
             client=self.client,
             model=self.model,
             max_tokens=self.max_tokens,
@@ -206,7 +206,7 @@ class ProposerAgent:
                 parent,
             ),
             execute_tool=self._execute_tool,
-            submit_tool_name="submit_harness",
+            submit_tools="submit_harness",
         )
         spec = json.loads(submit_input["spec_json"])
         if not isinstance(spec, dict):

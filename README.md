@@ -38,15 +38,29 @@ every evaluation, so the scorer can't be gamed.
 ```python
 from meta_harness import OrchestratorAgent
 
-inferred = OrchestratorAgent().infer_objective("path/to/repo")
+inferred = OrchestratorAgent().infer_validated_objective("path/to/repo")
 print(inferred.description)   # "Maximize OCR extraction accuracy on the sample set..."
 print(inferred.command)       # e.g. "python eval_meta_harness.py"
 objective = inferred.to_objective()          # -> CommandObjective
 inferred.save("run_dir/objective.json")      # reused on resume
 ```
 
+Inference ends with a **validation iteration**: the inferred command is
+executed against a clean checkout of the repo's HEAD before the loop starts.
+A run that looks broken — a timeout, or a non-zero exit that produced no score
+line — triggers a repair round: the orchestrator gets the previous objective
+plus the full validation report (exit code, stdout/stderr) and must either
+submit a corrected objective (fixed command or evaluation script) or, when
+the failure is the *project's* own behavior at HEAD (e.g. its tests genuinely
+fail, which just means the loop starts from a low score), explicitly confirm
+the objective via a `confirm_objective` tool. If it is still broken after the
+repair budget (`max_repair_rounds`, default 2), an `ObjectiveValidationError`
+is raised rather than letting the loop optimize against a meaningless signal.
+Runs that produce a JSON score line are trusted whatever the score — a 0.0 is
+a valid starting point, not a broken evaluation.
+
 The example wires this in automatically: omit `--command` and the orchestrator
-runs first, saving the result to `<run_dir>/objective.json`.
+infers + validates first, saving the result to `<run_dir>/objective.json`.
 
 ## The iteration loop
 
@@ -93,7 +107,9 @@ git merge <best-harness-branch>    # or cherry-pick / diff it first
 
 - **OrchestratorAgent** (`orchestrator.py`) — scans the codebase and infers
   the objective (description + evaluation command + optional injected eval
-  script) via a strict-schema `submit_objective` tool. `InferredObjective`
+  script) via a strict-schema `submit_objective` tool, then validates it by
+  running it against HEAD, with repair rounds (`submit_objective` again) or an
+  explicit `confirm_objective` for legitimate failures. `InferredObjective`
   persists to / loads from JSON.
 - **Harness** (`harness.py`) — one version, with identity and lineage
   (`id`, `iteration`, `parent_id`). In codebase mode the spec is

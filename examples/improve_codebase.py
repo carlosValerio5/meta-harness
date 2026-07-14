@@ -54,8 +54,8 @@ def resolve_objective(args: argparse.Namespace, run_dir: Path) -> CommandObjecti
         return inferred.to_objective(timeout=args.timeout)
 
     print("no command given — the orchestrator agent is scanning the codebase "
-          "to infer the objective...")
-    inferred = OrchestratorAgent().infer_objective(args.repo)
+          "to infer the objective (and validating it against HEAD)...")
+    inferred = OrchestratorAgent().infer_validated_objective(args.repo)
     run_dir.mkdir(parents=True, exist_ok=True)
     inferred.save(saved)
     print(f"\ninferred objective: {inferred.description}")

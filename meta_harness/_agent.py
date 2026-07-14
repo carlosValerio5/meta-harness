@@ -1,15 +1,15 @@
-"""Shared manual agentic loop used by both proposer agents.
+"""Shared manual agentic loop used by the proposer and orchestrator agents.
 
-Runs Claude with a tool set until the model calls the designated submit tool,
-executing every other tool via the caller-provided ``execute_tool`` callback.
-Handles pause_turn (server-side tool continuation), refusals, models that stop
-without submitting, and a hard turn budget.
+Runs Claude with a tool set until the model calls one of the designated
+terminal ("submit") tools, executing every other tool via the caller-provided
+``execute_tool`` callback. Handles pause_turn (server-side tool continuation),
+refusals, models that stop without submitting, and a hard turn budget.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 
 def run_tool_loop(
@@ -22,13 +22,15 @@ def run_tool_loop(
     tools: list[dict[str, Any]],
     initial_message: str,
     execute_tool: Callable[[str, dict[str, Any]], tuple[str, bool]],
-    submit_tool_name: str,
-) -> dict[str, Any]:
-    """Drive the agent until it calls ``submit_tool_name``; return its input.
+    submit_tools: str | Sequence[str],
+) -> tuple[str, dict[str, Any]]:
+    """Drive the agent until it calls one of ``submit_tools``.
 
+    Returns ``(tool_name, tool_input)`` for the terminal call.
     ``execute_tool(name, input) -> (result_text, is_error)`` handles every
-    non-submit tool call.
+    non-terminal tool call.
     """
+    terminal = (submit_tools,) if isinstance(submit_tools, str) else tuple(submit_tools)
     messages: list[dict[str, Any]] = [{"role": "user", "content": initial_message}]
 
     for _ in range(max_turns):
@@ -56,9 +58,9 @@ def run_tool_loop(
             continue
 
         tool_uses = [b for b in response.content if b.type == "tool_use"]
-        submit = next((b for b in tool_uses if b.name == submit_tool_name), None)
+        submit = next((b for b in tool_uses if b.name in terminal), None)
         if submit is not None:
-            return dict(submit.input)
+            return submit.name, dict(submit.input)
 
         if response.stop_reason != "tool_use":
             # Stopped without submitting; nudge once per turn.
@@ -67,8 +69,8 @@ def run_tool_loop(
                 {
                     "role": "user",
                     "content": (
-                        f"You have not called {submit_tool_name} yet. "
-                        "Finish by calling it exactly once."
+                        f"You have not called {' or '.join(terminal)} yet. "
+                        "Finish by calling one of them exactly once."
                     ),
                 }
             )
@@ -88,7 +90,9 @@ def run_tool_loop(
             results.append(result)
         messages.append({"role": "user", "content": results})
 
-    raise RuntimeError(f"agent did not call {submit_tool_name} within {max_turns} turns")
+    raise RuntimeError(
+        f"agent did not call {' or '.join(terminal)} within {max_turns} turns"
+    )
 
 
 def safe_execute(fn: Callable[[], Any]) -> tuple[str, bool]:

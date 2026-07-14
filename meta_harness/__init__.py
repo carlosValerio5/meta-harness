@@ -28,7 +28,11 @@ from meta_harness.codebase import GitRepo, GitError
 from meta_harness.code_objective import CommandObjective, WorkspaceObjective
 from meta_harness.code_proposer import CodeProposerAgent, CodeProposal
 from meta_harness.code_loop import CodebaseLoop
-from meta_harness.orchestrator import OrchestratorAgent, InferredObjective
+from meta_harness.orchestrator import (
+    OrchestratorAgent,
+    InferredObjective,
+    ObjectiveValidationError,
+)
 
 __all__ = [
     "Harness",
@@ -53,4 +57,5 @@ __all__ = [
     "CodebaseLoop",
     "OrchestratorAgent",
     "InferredObjective",
+    "ObjectiveValidationError",
 ]

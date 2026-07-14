@@ -3,11 +3,14 @@ injected-eval-file protection in the codebase loop."""
 
 import subprocess
 
+import pytest
+
 from meta_harness import (
     CodebaseLoop,
     CodeProposerAgent,
     CommandObjective,
     InferredObjective,
+    ObjectiveValidationError,
     OrchestratorAgent,
 )
 from tests.conftest import FakeBlock, FakeClient, FakeResponse, tool_call_response
@@ -218,3 +221,114 @@ def test_injected_eval_cannot_be_gamed_by_editing_it(tmp_path):
     assert result.best.evaluation.score == 0.0
     for entry in result.history:
         assert entry.evaluation.score == 0.0
+
+
+# -- validation iteration -------------------------------------------------------
+
+
+def confirm_objective_response(rationale: str = "legit") -> FakeResponse:
+    return FakeResponse(
+        content=[
+            FakeBlock(
+                type="tool_use",
+                name="confirm_objective",
+                id="toolu_confirm",
+                input={"rationale": rationale},
+            )
+        ],
+        stop_reason="tool_use",
+    )
+
+
+def test_validated_inference_passes_first_try(tmp_path):
+    """A working objective needs no repair round: one conversation only."""
+    repo = make_ocr_repo(tmp_path)
+    script = [
+        submit_objective_response(
+            description="OCR accuracy",
+            command="python eval_meta_harness.py",
+            eval_script_path="eval_meta_harness.py",
+            eval_script_content=INJECTED_EVAL,
+        ),
+    ]
+    agent = OrchestratorAgent(client=FakeClient(script))
+    inferred = agent.infer_validated_objective(tmp_path / "ocr-project")
+    assert inferred.command == "python eval_meta_harness.py"
+    assert len(agent.client.calls) == 1  # inference only, no repair conversation
+
+
+def test_validated_inference_repairs_a_broken_command(tmp_path):
+    """First inference points at a nonexistent script; the repair round,
+    fed the validation report, submits a corrected objective."""
+    repo = make_ocr_repo(tmp_path)
+    script = [
+        # inference round: broken command (script never provided)
+        submit_objective_response(
+            description="OCR accuracy",
+            command="python does_not_exist.py",
+        ),
+        # repair round: investigates, then submits the fixed objective
+        tool_call_response("read_file", {"path": "ocr.py"}),
+        submit_objective_response(
+            description="OCR accuracy",
+            command="python eval_meta_harness.py",
+            eval_script_path="eval_meta_harness.py",
+            eval_script_content=INJECTED_EVAL,
+            rationale="previous command referenced a script that was never created",
+        ),
+    ]
+    agent = OrchestratorAgent(client=FakeClient(script))
+    inferred = agent.infer_validated_objective(repo)
+
+    assert inferred.command == "python eval_meta_harness.py"
+    assert inferred.eval_files  # the fix carries the script
+    # The repair conversation actually received the validation report.
+    repair_start = agent.client.calls[1]["messages"][0]["content"]
+    assert "does_not_exist.py" in repair_start
+    assert "Validation run" in repair_start
+    # And the corrected objective really works against HEAD.
+    ev = inferred.to_objective(timeout=30).evaluate(repo)
+    assert ev.detail["score_source"] == "json"
+
+
+def test_validated_inference_accepts_confirmation(tmp_path):
+    """Non-zero exit without a score line can be the project's own failing
+    checks; the orchestrator may confirm the objective unchanged."""
+    repo = make_ocr_repo(tmp_path)
+    script = [
+        submit_objective_response(
+            description="the project's checks must pass",
+            command="python -c \"import sys; print('2 checks failed'); sys.exit(1)\"",
+        ),
+        confirm_objective_response("the checks genuinely fail at HEAD; scoring is sound"),
+    ]
+    agent = OrchestratorAgent(client=FakeClient(script))
+    inferred = agent.infer_validated_objective(repo)
+    assert inferred.description == "the project's checks must pass"
+    assert len(agent.client.calls) == 2  # inference + one confirm round
+
+
+def test_validated_inference_raises_after_repair_budget(tmp_path):
+    repo = make_ocr_repo(tmp_path)
+    broken = submit_objective_response(
+        description="OCR accuracy", command="python still_missing.py"
+    )
+    agent = OrchestratorAgent(client=FakeClient([broken, broken, broken]))
+    with pytest.raises(ObjectiveValidationError) as exc_info:
+        agent.infer_validated_objective(repo, max_repair_rounds=2)
+    assert "still_missing.py" in str(exc_info.value)
+    assert exc_info.value.inferred.command == "python still_missing.py"
+
+
+def test_diagnose_flags_only_broken_runs():
+    diagnose = OrchestratorAgent._diagnose
+    from meta_harness.objective import Evaluation
+
+    # JSON-scored runs are trusted whatever the score.
+    assert diagnose(Evaluation(score=0.0, detail={"score_source": "json", "returncode": 1})) is None
+    # Clean exit without JSON is the exit-code protocol working as intended.
+    assert diagnose(Evaluation(score=1.0, detail={"score_source": "exit_code", "returncode": 0})) is None
+    # Non-zero exit without a score line is suspect.
+    assert diagnose(Evaluation(score=0.0, detail={"score_source": "exit_code", "returncode": 2}))
+    # Timeouts are always broken.
+    assert diagnose(Evaluation(score=0.0, detail={"error": "evaluation timed out after 5s"}))
